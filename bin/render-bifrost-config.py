@@ -12,6 +12,7 @@ CLAUDE_SUB_LIMITS = {
     "claude-haiku-5-5": (1000000, 128000),
     "claude-fable-5-2": (1000000, 128000),
 }
+GATEWAY_APIS = {"@ai-sdk/openai-compatible": "chat", "@ai-sdk/openai": "responses"}
 
 
 def fail(msg):
@@ -33,12 +34,13 @@ def gateway_entry(menu, provider_id, model):
         fail(f"'{provider_id}' is not claude-sub, openai, or a provider in the gateway menu")
     if model not in (entry.get("models") or {}):
         fail(f"'{provider_id}' has no model '{model}' in the gateway menu")
-    if entry.get("npm") != "@ai-sdk/openai-compatible":
-        fail(f"'{provider_id}' uses the Responses API, which this setup does not route; pick a chat model")
+    if entry.get("npm") not in GATEWAY_APIS:
+        fail(f"'{provider_id}' uses '{entry.get('npm')}', which this setup does not route")
     return entry
 
 
 def gateway_provider(entry, provider_id, ca_pem, key_header):
+    responses = GATEWAY_APIS[entry["npm"]] == "responses"
     base_url = (entry.get("options") or {}).get("baseURL", "")
     if not base_url.startswith("https://"):
         fail(f"'{provider_id}' has no https baseURL in the gateway menu")
@@ -59,12 +61,14 @@ def gateway_provider(entry, provider_id, ca_pem, key_header):
             "request_path_overrides": {
                 "chat_completion": "/chat/completions",
                 "chat_completion_stream": "/chat/completions",
+                "responses": "/responses",
+                "responses_stream": "/responses",
             },
             "allowed_requests": {
-                "chat_completion": True,
-                "chat_completion_stream": True,
-                "responses": False,
-                "responses_stream": False,
+                "chat_completion": not responses,
+                "chat_completion_stream": not responses,
+                "responses": responses,
+                "responses_stream": responses,
                 "list_models": False,
                 "count_tokens": False,
             },

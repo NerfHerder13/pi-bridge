@@ -16,8 +16,9 @@ pi ──> Bifrost (127.0.0.1:8080) ──┬──> gateway
                                   └──> /mcp/memory ──> Basic Memory (basic-memory-pi) ──> ~/memory-palace
 ```
 
-- `sub-bridge` is a small HTTP server in `bridge/server.ts`. It has no npm dependencies.
-- `sub-bridge` starts the official `claude` binary for each conversation. Claude Code uses your own login.
+- `sub-bridge` is a small HTTP server in `bridge/server.ts`. Its only npm dependency is the Claude Agent SDK (`@anthropic-ai/claude-agent-sdk`).
+- For each conversation, `sub-bridge` starts the Claude Code binary that the SDK includes. You do not install Claude Code yourself.
+- Claude Code keeps its login and its `.claude.json` in `~/.local/state/sub-bridge/claude`, not in your home folder.
 - `sub-bridge` never reads or sends your Claude token. Only Claude Code talks to Anthropic.
 - Claude Code never talks to the gateway.
 - For the `bifrost/auto` model, Bifrost sorts each request into the tier `SIMPLE`, `MEDIUM`, or `COMPLEX`. A small local model (`tev1:0.8b` in the `ollama-pi` container) does the sorting.
@@ -84,21 +85,14 @@ Docker Desktop is not used. The installer stops if the `docker` CLI connects to 
 
 ### Both workstations
 
-1. Make sure that Claude Code is logged in with your subscription:
-
-   ```bash
-   claude auth status
-   ```
-
-2. Make sure that `authMethod` is `claude.ai`. If it is not, run `claude auth login`.
-3. Make sure that `node --version` shows 22.18 or later.
-4. Copy the template for the machine settings:
+1. Make sure that `node --version` shows 22.18 or later.
+2. Copy the template for the machine settings:
 
    ```bash
    cp .env.example .env
    ```
 
-5. In `.env`, set each value:
+3. In `.env`, set each value:
 
    | Variable | Value |
    |---|---|
@@ -108,7 +102,7 @@ Docker Desktop is not used. The installer stops if the `docker` CLI connects to 
    | `GATEWAY_CA_FILE` | The path to the CA certificate bundle for the gateway. Leave it empty if the gateway uses a public certificate. |
    | `GATEWAY_KEY_HEADER` | The name of an extra request header that carries the gateway key, if the gateway needs one. Leave it empty if the gateway reads the key only from `Authorization: Bearer`. |
 
-6. If `bifrost/routing.json` uses no gateway models, you can leave the `GATEWAY_` values empty.
+4. If `bifrost/routing.json` uses no gateway models, you can leave the `GATEWAY_` values empty.
 
 ## Install
 
@@ -118,21 +112,23 @@ Docker Desktop is not used. The installer stops if the `docker` CLI connects to 
    ~/working/personal/pi-config/install.sh
    ```
 
-2. Make sure that the last step shows `Done`.
-3. If a step fails, read the error. The error names the log to examine.
+2. The first time, the installer stops and shows a `claude auth login` command. Run that command, log in with your Claude subscription, and run the installer again.
+3. Make sure that the last step shows `Done`.
+4. If a step fails, read the error. The error names the log to examine.
 
 The installer does these steps:
 
-1. It makes the secrets in `bifrost/.env` and `bridge/.env`.
-2. It makes the Docker network `pi-llm`.
-3. It makes `bifrost/config.json` and `models.json` from `bifrost/routing.json`.
-4. It sets pi to use the `bifrost` provider. It removes `pi-claude-bridge` if that package is installed.
-5. It installs the Herdr app. On RHEL 9, it builds the app in a container. On macOS, it installs the app with Homebrew.
-6. It starts sub-bridge. On RHEL 9, sub-bridge is the systemd user service `sub-bridge.service`. On macOS, sub-bridge is the launchd agent `dev.pi-config.sub-bridge`.
-7. It starts the `ollama-pi` container and downloads the tier model.
-8. It starts the `basic-memory-pi` container for the memory palace.
-9. It starts the `bifrost-pi` container, and makes sure that Bifrost can connect to sub-bridge and that pi can reach the memory palace.
-10. It sends a test request to each model and one test prompt through pi.
+1. It installs the Claude Agent SDK in `bridge/node_modules` and makes sure that Claude Code is logged in.
+2. It makes the secrets in `bifrost/.env` and `bridge/.env`.
+3. It makes the Docker network `pi-llm`.
+4. It makes `bifrost/config.json` and `models.json` from `bifrost/routing.json`.
+5. It sets pi to use the `bifrost` provider. It removes `pi-claude-bridge` if that package is installed.
+6. It installs the Herdr app. On RHEL 9, it builds the app in a container. On macOS, it installs the app with Homebrew.
+7. It starts sub-bridge. On RHEL 9, sub-bridge is the systemd user service `sub-bridge.service`. On macOS, sub-bridge is the launchd agent `dev.pi-config.sub-bridge`.
+8. It starts the `ollama-pi` container and downloads the tier model.
+9. It starts the `basic-memory-pi` container for the memory palace.
+10. It starts the `bifrost-pi` container, and makes sure that Bifrost can connect to sub-bridge and that pi can reach the memory palace.
+11. It sends a test request to each model and one test prompt through pi.
 
 Containers connect to sub-bridge in a different way on each workstation:
 

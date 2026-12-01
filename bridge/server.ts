@@ -1,15 +1,15 @@
 import http from "node:http";
-import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { createInterface } from "node:readline";
 import type { AddressInfo } from "node:net";
+import { query, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 
 const HOST = process.env.CLAUDE_SUB_HOST ?? "127.0.0.1";
 const PORT = Number(process.env.CLAUDE_SUB_PORT ?? "8090");
 const KEY = process.env.CLAUDE_SUB_KEY ?? "";
 const WORKDIR = process.env.CLAUDE_SUB_WORKDIR ?? `${process.env.HOME}/.local/state/sub-bridge/work`;
-const CLAUDE_BIN = process.env.CLAUDE_SUB_CLAUDE_BIN || "claude";
+const CLAUDE_BIN = process.env.CLAUDE_SUB_CLAUDE_BIN || undefined;
+const CONFIG_DIR = process.env.CLAUDE_SUB_CONFIG_DIR || `${process.env.HOME}/.local/state/sub-bridge/claude`;
 const IDLE_MS = Number(process.env.CLAUDE_SUB_IDLE_MS ?? String(30 * 60 * 1000));
 const MAX_BODY = 64 * 1024 * 1024;
 const MODEL_RE = /^claude-[a-z0-9-]+$/;
@@ -18,16 +18,17 @@ const MCP_NAME = "c";
 const PREFIX = `mcp__${MCP_NAME}__`;
 const TOOL_USE_ID_META = "claudecode/toolUseId";
 const TOOL_NOTE = "The tools available in this conversation come from the client application and run on the client's machine. Use them as the client's instructions describe. The working directory in your environment section is a placeholder: use the working directory and paths that the client's instructions give, and use relative paths when the client gives no directory.";
-const CLAUDE_SETTINGS = JSON.stringify({
+const CLAUDE_SETTINGS = {
   includeGitInstructions: false,
   claudeMdExcludes: ["**/CLAUDE.md", "**/AGENTS.md", "**/.claude/rules/**"],
-});
+};
 
 if (KEY.length < 32) {
   console.error("sub-bridge: CLAUDE_SUB_KEY must be set to a secret of 32 or more characters");
   process.exit(1);
 }
 mkdirSync(WORKDIR, { recursive: true });
+mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
 
 type Block = Record<string, any>;
 type ApiMessage = { role: "user" | "assistant"; content: string | Block[] };
@@ -54,7 +55,8 @@ type Live = {
   pending: Map<string, (r: McpResult) => void>;
   results: Map<string, McpResult>;
   stopReason: string | null;
-  child: ChildProcess | null;
+  query: Query | null;
+  endInput: () => void;
   idle: NodeJS.Timeout | null;
   done: boolean;
   started: number;
@@ -160,11 +162,11 @@ function childEnv(body: Block): Record<string, string> {
     if (k === "CLAUDECODE" || k.startsWith("CLAUDE_CODE_SESSION") || k === "CLAUDE_CODE_ENTRYPOINT" || k.startsWith("CLAUDE_CODE_MESSAGING") || k === "CLAUDE_CODE_CHILD_SESSION") continue;
     env[k] = v;
   }
+  env.CLAUDE_CONFIG_DIR = CONFIG_DIR;
   env.ENABLE_CLAUDEAI_MCP_SERVERS = "0";
   env.DISABLE_AUTO_COMPACT = "1";
   env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
   env.MCP_TOOL_TIMEOUT = String(IDLE_MS + 60_000);
-  if (thinkingDisabled(body)) env.MAX_THINKING_TOKENS = "0";
   if (typeof body.max_tokens === "number" && body.max_tokens > 0) env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(Math.floor(body.max_tokens));
   return env;
 }
@@ -257,11 +259,8 @@ function cleanup(live: Live, reason: string) {
   liveByMcpToken.delete(live.mcpToken);
   for (const resolve of live.pending.values()) resolve({ content: [{ type: "text", text: "cancelled" }], isError: true });
   live.pending.clear();
-  if (live.child && live.child.exitCode === null) {
-    live.child.stdin?.end();
-    live.child.kill("SIGTERM");
-    setTimeout(() => { if (live.child && live.child.exitCode === null) live.child.kill("SIGKILL"); }, 5000).unref();
-  }
+  live.endInput();
+  live.query?.close();
   log({ live: live.id, event: "closed", reason, seconds: Math.round((Date.now() - live.started) / 1000) });
 }
 
@@ -349,54 +348,56 @@ function startFresh(body: Block, sink: Sink, mcpPort: number) {
     pending: new Map(),
     results: new Map(),
     stopReason: null,
-    child: null,
+    query: null,
+    endInput: () => {},
     idle: null,
     done: false,
     started: Date.now(),
   };
-  const args = [
-    "-p",
-    "--input-format", "stream-json",
-    "--output-format", "stream-json",
-    "--verbose",
-    "--include-partial-messages",
-    "--model", body.model,
-    "--tools", "",
-    "--strict-mcp-config",
-    "--permission-mode", "dontAsk",
-    "--setting-sources", "",
-    "--settings", CLAUDE_SETTINGS,
-    "--no-session-persistence",
-    "--disable-slash-commands",
-  ];
-  if (append) args.push("--append-system-prompt", append);
-  const effort = effortOf(body);
-  if (effort && !thinkingDisabled(body)) args.push("--effort", effort);
-  if (tools.length) {
-    liveByMcpToken.set(live.mcpToken, live);
-    const mcpConfig = { mcpServers: { [MCP_NAME]: { type: "http", url: `http://127.0.0.1:${mcpPort}/mcp/${live.mcpToken}` } } };
-    args.push("--mcp-config", JSON.stringify(mcpConfig), "--allowedTools", `mcp__${MCP_NAME}`);
+  const inputDone = new Promise<void>((resolve) => { live.endInput = resolve; });
+  const first: SDKUserMessage = { type: "user", message: { role: "user", content: buildPrompt(body.messages) as any }, parent_tool_use_id: null };
+  async function* input(): AsyncGenerator<SDKUserMessage> {
+    yield first;
+    await inputDone;
   }
-  const child = spawn(CLAUDE_BIN, args, { cwd: WORKDIR, env: childEnv(body), stdio: ["pipe", "pipe", "pipe"] });
-  live.child = child;
+  const effort = effortOf(body);
+  if (tools.length) liveByMcpToken.set(live.mcpToken, live);
   let stderr = "";
-  child.stderr!.on("data", (c: Buffer) => { stderr = (stderr + c.toString()).slice(-4000); });
-  child.on("error", (e) => failLive(live, 502, "api_error", `cannot start Claude Code: ${e.message}`));
-  child.on("exit", (code, signal) => {
-    if (!live.done) {
-      live.sink?.fail(502, "api_error", `Claude Code exited (code ${code}, signal ${signal}) before the turn finished. ${stderr.trim().slice(-600)}`);
-      live.sink = null;
-      cleanup(live, "exit");
+  const q = query({
+    prompt: input(),
+    options: {
+      pathToClaudeCodeExecutable: CLAUDE_BIN,
+      cwd: WORKDIR,
+      env: childEnv(body),
+      model: body.model,
+      tools: [],
+      allowedTools: tools.length ? [`mcp__${MCP_NAME}`] : [],
+      mcpServers: tools.length ? { [MCP_NAME]: { type: "http", url: `http://127.0.0.1:${mcpPort}/mcp/${live.mcpToken}` } } : {},
+      strictMcpConfig: true,
+      permissionMode: "dontAsk",
+      settingSources: [],
+      settings: CLAUDE_SETTINGS,
+      persistSession: false,
+      includePartialMessages: true,
+      systemPrompt: { type: "preset", preset: "claude_code", ...(append ? { append } : {}) },
+      ...(thinkingDisabled(body) ? { thinking: { type: "disabled" as const } } : {}),
+      ...(effort && !thinkingDisabled(body) ? { effort: effort as any } : {}),
+      extraArgs: { "disable-slash-commands": null },
+      stderr: (data) => { stderr = (stderr + data).slice(-4000); },
+    },
+  });
+  live.query = q;
+  (async () => {
+    try {
+      for await (const msg of q) {
+        if (live.done) break;
+        handleClaudeMessage(live, msg as Block);
+      }
+      if (!live.done) failLive(live, 502, "api_error", `Claude Code stopped before the turn finished. ${stderr.trim().slice(-600)}`);
+    } catch (e) {
+      if (!live.done) failLive(live, 502, "api_error", `Claude Code failed: ${(e as Error).message}. ${stderr.trim().slice(-600)}`);
     }
-  });
-  createInterface({ input: child.stdout! }).on("line", (line) => {
-    if (!line.trim() || live.done) return;
-    let msg: Block;
-    try { msg = JSON.parse(line); } catch { return; }
-    handleClaudeMessage(live, msg);
-  });
-  const first = { type: "user", message: { role: "user", content: buildPrompt(body.messages) }, parent_tool_use_id: null, session_id: "" };
-  child.stdin!.write(JSON.stringify(first) + "\n");
+  })();
   log({ live: live.id, event: "fresh", model: body.model, messages: body.messages.length, tools: tools.length, effort: effort ?? null, thinking: !thinkingDisabled(body) });
   return live;
 }
@@ -570,7 +571,7 @@ mcpServer.listen(0, "127.0.0.1", () => {
       }
     });
   });
-  server.listen(PORT, HOST, () => log({ event: "listening", host: HOST, port: PORT, mcp_port: mcpPort, claude: CLAUDE_BIN, models: MODELS }));
+  server.listen(PORT, HOST, () => log({ event: "listening", host: HOST, port: PORT, mcp_port: mcpPort, claude: CLAUDE_BIN ?? "claude-agent-sdk", config_dir: CONFIG_DIR, models: MODELS }));
   for (const sig of ["SIGINT", "SIGTERM"]) {
     process.on(sig, () => {
       for (const live of new Set([...liveByToolUse.values(), ...liveByMcpToken.values()])) cleanup(live, "shutdown");

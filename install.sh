@@ -7,7 +7,6 @@ OLLAMA_IMAGE="ollama/ollama:0.40.14"
 BASIC_MEMORY_IMAGE="ghcr.io/basicmachines-co/basic-memory:1.0.0"
 HERDR_APP_VERSION="0.1.16"
 HERDR_CORE_VERSION="0.1.18"
-CLAUDE_CODE_VERSION="2.1.325"
 NETWORK="pi-llm"
 BIFROST_NAME="bifrost-pi"
 OLLAMA_NAME="ollama-pi"
@@ -15,6 +14,7 @@ BASIC_MEMORY_NAME="basic-memory-pi"
 MEMORY_URL="http://$BASIC_MEMORY_NAME:8000/mcp"
 BIFROST_PORT="${BIFROST_PORT:-8080}"
 CLAUDE_SUB_PORT="${CLAUDE_SUB_PORT:-8090}"
+CLAUDE_CONFIG_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/sub-bridge/claude"
 [ -f "$ROOT/.env" ] || { echo "ERROR: $ROOT/.env is missing. Copy .env.example to .env and set the values." >&2; exit 1; }
 set -a
 . "$ROOT/.env"
@@ -60,35 +60,6 @@ fetch_pinned() {
   curl -fsSLo "$out" "$url" || die "The download from $url failed."
   [ "$(sha256_of "$out")" = "$sha" ] || die "The download from $url does not match its pinned SHA-256."
 }
-claude_version() { claude --version 2>/dev/null | awk '{print $1}'; }
-version_lt() { py -c 'import sys; v=lambda s: [int(x) for x in s.split(".")]; sys.exit(0 if v(sys.argv[1]) < v(sys.argv[2]) else 1)' "$1" "$2"; }
-update_claude() {
-  local have bin prefix
-  have="$(claude_version)"
-  if ! version_lt "${have:-0}" "$CLAUDE_CODE_VERSION"; then
-    echo "Claude Code $have is installed."
-    return
-  fi
-  bin="$(readlink -f "$(command -v claude)")"
-  echo "Claude Code $have is older than $CLAUDE_CODE_VERSION. Updating it."
-  case "$bin" in
-    */lib/node_modules/@anthropic-ai/claude-code/*)
-      prefix="${bin%%/lib/node_modules/*}"
-      PATH="$prefix/bin:$PATH" npm install -g --prefix "$prefix" "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" \
-        || die "npm could not update Claude Code in $prefix."
-      ;;
-    */Caskroom/*)
-      brew upgrade --cask claude-code || die "brew could not update Claude Code."
-      ;;
-    *)
-      claude install "$CLAUDE_CODE_VERSION" || die "'claude install $CLAUDE_CODE_VERSION' failed."
-      ;;
-  esac
-  hash -r
-  have="$(claude_version)"
-  version_lt "${have:-0}" "$CLAUDE_CODE_VERSION" && die "Claude Code is still $have after the update. Update it to $CLAUDE_CODE_VERSION or later, then run this script again."
-  echo "Updated Claude Code to $have."
-}
 with_timeout() {
   local seconds="$1"
   shift
@@ -105,7 +76,7 @@ env_set() {
 }
 
 step "Check prerequisites"
-for cmd in docker uv openssl claude tar curl node perl; do
+for cmd in docker uv openssl tar curl node npm perl; do
   command -v "$cmd" >/dev/null || die "'$cmd' is not installed."
 done
 [ -n "$PI_BIN" ] && [ -x "$PI_BIN" ] || die "pi is not at '$PI_BIN'. Set PI_BIN in .env to the pi binary."
@@ -113,11 +84,13 @@ node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(
   || die "sub-bridge needs Node 22.18 or later. This node is $(node --version)."
 docker info >/dev/null 2>&1 || die "Docker is not running, or your user cannot use it."
 os_check
-update_claude
-claude auth status 2>/dev/null | py -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("loggedIn") and d.get("authMethod")=="claude.ai" else 1)' \
-  || die "Claude Code is not logged in with a Claude subscription. Run 'claude auth login', then run this script again."
+npm ci --prefix "$ROOT/bridge" --no-audit --no-fund --loglevel=error || die "npm could not install the Claude Agent SDK in bridge/."
+CLAUDE_BIN="$(cd "$ROOT/bridge" && node -p 'require.resolve(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`)')" \
+  || die "The Claude Agent SDK has no Claude Code binary for this platform."
+mkdir -p "$CLAUDE_CONFIG_HOME" && chmod 700 "$CLAUDE_CONFIG_HOME"
+CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_HOME" "$CLAUDE_BIN" auth status 2>/dev/null | py -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("loggedIn") and d.get("authMethod")=="claude.ai" else 1)' \
+  || die "sub-bridge is not logged in with a Claude subscription. Run 'CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_HOME $CLAUDE_BIN auth login', then run this script again."
 NODE_BIN="$(readlink -f "$(command -v node)")"
-CLAUDE_BIN="$(readlink -f "$(command -v claude)")"
 echo "Prerequisites OK for $OS."
 
 step "Write secrets"
@@ -234,7 +207,8 @@ step "Start sub-bridge"
 env_set "$SUB_ENV_FILE" CLAUDE_SUB_KEY "$(env_get "$ENV_FILE" CLAUDE_SUB_KEY)"
 env_set "$SUB_ENV_FILE" CLAUDE_SUB_HOST "$SUB_BIND"
 env_set "$SUB_ENV_FILE" CLAUDE_SUB_PORT "$CLAUDE_SUB_PORT"
-env_set "$SUB_ENV_FILE" CLAUDE_SUB_CLAUDE_BIN "$CLAUDE_BIN"
+{ grep -v '^CLAUDE_SUB_CLAUDE_BIN=' "$SUB_ENV_FILE" || true; } > "$SUB_ENV_FILE.tmp" && chmod 600 "$SUB_ENV_FILE.tmp" && mv "$SUB_ENV_FILE.tmp" "$SUB_ENV_FILE"
+env_set "$SUB_ENV_FILE" CLAUDE_SUB_CONFIG_DIR "$CLAUDE_CONFIG_HOME"
 os_start_sub_bridge
 for _ in $(seq 30); do curl -sf "$SUB_URL_FOR_HOST/health" >/dev/null 2>&1 && break; sleep 1; done
 curl -sf "$SUB_URL_FOR_HOST/health" >/dev/null || { os_sub_bridge_log_tail; die "sub-bridge did not start."; }
@@ -319,12 +293,12 @@ def digest(*parts):
 def file_hash(path):
     return hashlib.sha256(open(path, "rb").read()).hexdigest() if os.path.exists(path) else ""
 config = json.load(open(os.path.join(root, "bifrost/config.json")))
-bridge = file_hash(os.path.join(root, "bridge/server.ts"))
+bridge = file_hash(os.path.join(root, "bridge/server.ts")) + file_hash(os.path.join(root, "bridge/package-lock.json"))
 models = [m["id"] for m in json.load(open(os.path.join(root, "models.json")))["providers"]["bifrost"]["models"] if m["id"] != "auto"]
 for m in models:
     provider = m.split("/", 1)[0]
     print(digest(image, m, config["providers"].get(provider), bridge if provider == "claude-sub" else ""), m)
-files = ["bifrost/config.json", "models.json", "settings.json", "SYSTEM.md", "bridge/server.ts"]
+files = ["bifrost/config.json", "models.json", "settings.json", "SYSTEM.md", "bridge/server.ts", "bridge/package-lock.json"]
 print(digest(image, os.path.realpath(pi_bin), *[file_hash(os.path.join(root, f)) for f in files]), "pi:bifrost/auto")
 EOF
 )"
@@ -363,6 +337,13 @@ EOF
     echo "$OUT" | grep -q "pi auto ok" || die "The test prompt failed. Look at 'docker logs $BIFROST_NAME' and '$SUB_BRIDGE_LOG_COMMAND'."
     echo "$PI_KEY" >> "$CHECKS_FILE"
   fi
+fi
+
+step "Reload the running pi sessions"
+if command -v jq >/dev/null 2>&1 && "${HC:-$HOME/.local/bin/herdr-core}" ls --json >/dev/null 2>&1; then
+  "$ROOT/bin/pi-reload-all" || true
+else
+  echo "Skipped: herdr-core is not running or jq is not installed. Type /reload in each pi session."
 fi
 
 step "Done"

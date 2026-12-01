@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+HC="${HC:-$HOME/.local/bin/herdr-core}"
+DRY=0
+[ "${1:-}" != "--dry-run" ] || DRY=1
+SKIPPED=""
+while IFS=$'\t' read -r addr status where; do
+  if [ "$status" = "working" ] || [ "$status" = "blocked" ]; then
+    echo "$addr ($where): skipped, it is $status"
+    SKIPPED="$SKIPPED $addr"
+    continue
+  fi
+  if [ "$DRY" = 1 ]; then
+    echo "$addr ($where): would send /reload"
+    continue
+  fi
+  if "$HC" send "$addr" "/reload" >/dev/null; then
+    echo "$addr ($where): sent /reload"
+  else
+    echo "$addr ($where): send failed"
+    SKIPPED="$SKIPPED $addr"
+  fi
+done < <("$HC" ls --json | jq -r '.terminals[] | select(.agent == "pi" and .state == "live") | [.address, (.status // "idle"), .where] | @tsv')
+[ -z "$SKIPPED" ] || { echo "Not reloaded:$SKIPPED. Run this again when they are idle."; exit 1; }
