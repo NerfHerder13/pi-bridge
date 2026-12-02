@@ -72,7 +72,7 @@ export function launchResearch(opts: { question: string; brief: string; cwd: str
 		cwd: opts.cwd,
 		out,
 		pi: process.env.JANK_PI_BIN ? [process.env.JANK_PI_BIN] : [process.execPath, process.argv[1]],
-		orchestratorModel: process.env.JANK_RESEARCH_MODEL || "claude-sub/claude-opus-5-5",
+		orchestratorModel: process.env.JANK_RESEARCH_MODEL || "claude-sub/claude-fable-5-2",
 		extensionDir,
 		createdAt: new Date().toISOString(),
 	};
