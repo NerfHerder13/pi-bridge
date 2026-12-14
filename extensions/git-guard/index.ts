@@ -221,7 +221,8 @@ export default function (pi: ExtensionAPI) {
 					tryGit(root, ["config", `branch.${branch}.remote`]) === id.remote
 						? tryGit(root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", `${branch}@{upstream}`])
 						: undefined;
-				const range = upstream ? ["HEAD", `^${upstream}`] : ["HEAD", "--not", `--remotes=${id.remote}`];
+				// Outgoing means not yet on the remote at all: a merged-in commit from origin/main is already there.
+				const range = ["HEAD", "--not", `--remotes=${id.remote}`];
 				const log = git(root, ["log", "--format=%H%x00%an%x00%ae%x00%cn%x00%ce%x00%s", ...range]).trim();
 				if (!log) throw new Error(`There is nothing to push on ${branch}.`);
 				const lines = log.split("\n");

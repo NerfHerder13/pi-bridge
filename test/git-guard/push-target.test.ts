@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { addPushableRemote, callTool, head, makeRepo } from "./harness.ts";
 
@@ -20,6 +22,38 @@ test("a branch that tracks origin/main and is pushed to a fork goes there under 
 	assert.deepEqual(branches(fork), ["main", "pr/x"]);
 	assert.equal(gitOut(fork, "rev-parse", "pr/x"), head(repo));
 	assert.equal(gitOut(repo, "rev-parse", "--abbrev-ref", "pr/x@{upstream}"), "fork/pr/x");
+});
+
+test("commits already on the remote are not checked, so merging main by another author still pushes", async () => {
+	const repo = makeRepo("topic");
+	const origin = addPushableRemote(repo, "origin");
+	commitStaged(repo);
+	gitOut(repo, "push", "-q", origin, "topic");
+	gitOut(repo, "fetch", "-q", "origin");
+	gitOut(repo, "branch", "-q", "--set-upstream-to=origin/topic", "topic");
+	// main gains a commit by someone else, then topic merges main
+	gitOut(repo, "checkout", "-q", "main");
+	writeFileSync(join(repo, "b.txt"), "b\n");
+	gitOut(repo, "add", "b.txt");
+	gitOut(repo, "-c", "user.name=Other Person", "-c", "user.email=other@example.test", "commit", "-q", "-m", "Other work");
+	gitOut(repo, "push", "-q", origin, "main");
+	gitOut(repo, "fetch", "-q", "origin");
+	gitOut(repo, "checkout", "-q", "topic");
+	gitOut(repo, "-c", "user.name=Test User", "-c", "user.email=tester@example.test", "merge", "-q", "--no-ff", "-m", "Merge main", "origin/main");
+	const r = await callTool({ cwd: repo, tool: "git_push", args: {} });
+	assert.equal(r.isError, false, r.text);
+	assert.match(r.dialogs[0].title, /^Push 1 commit\(s\) to origin\/topic\?$/);
+	assert.equal(gitOut(origin, "rev-parse", "topic"), head(repo));
+});
+
+test("a commit by another author that is not on the remote is still refused", async () => {
+	const repo = makeRepo("topic");
+	const origin = addPushableRemote(repo, "origin");
+	gitOut(repo, "-c", "user.name=Other Person", "-c", "user.email=other@example.test", "commit", "-q", "-m", "Other work");
+	const r = await callTool({ cwd: repo, tool: "git_push", args: {} });
+	assert.equal(r.isError, true);
+	assert.match(r.text, /Push refused/);
+	assert.deepEqual(branches(origin), ["main"]);
 });
 
 test("a branch pushed to the remote of its upstream still goes to the upstream branch", async () => {
