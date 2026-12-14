@@ -46,6 +46,26 @@ test("commits already on the remote are not checked, so merging main by another 
 	assert.equal(gitOut(origin, "rev-parse", "topic"), head(repo));
 });
 
+test("commits already on another remote are not checked when pushing to a fork", async () => {
+	const repo = makeRepo("topic");
+	const origin = addPushableRemote(repo, "origin");
+	const fork = addPushableRemote(repo, "fork");
+	commitStaged(repo);
+	// upstream main gains a commit by someone else that the fork never had, then topic merges it
+	gitOut(repo, "checkout", "-q", "main");
+	writeFileSync(join(repo, "b.txt"), "b\n");
+	gitOut(repo, "add", "b.txt");
+	gitOut(repo, "-c", "user.name=Other Person", "-c", "user.email=other@example.test", "commit", "-q", "-m", "Other work");
+	gitOut(repo, "push", "-q", origin, "main");
+	gitOut(repo, "fetch", "-q", "origin");
+	gitOut(repo, "checkout", "-q", "topic");
+	gitOut(repo, "-c", "user.name=Test User", "-c", "user.email=tester@example.test", "merge", "-q", "--no-ff", "-m", "Merge main", "origin/main");
+	const r = await callTool({ cwd: repo, tool: "git_push", args: { remote: "fork" } });
+	assert.equal(r.isError, false, r.text);
+	assert.match(r.dialogs[0].title, /^Push 2 commit\(s\) to fork\/topic \(new upstream\)\?$/);
+	assert.equal(gitOut(fork, "rev-parse", "topic"), head(repo));
+});
+
 test("a commit by another author that is not on the remote is still refused", async () => {
 	const repo = makeRepo("topic");
 	const origin = addPushableRemote(repo, "origin");
