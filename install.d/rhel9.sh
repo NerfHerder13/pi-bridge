@@ -17,12 +17,24 @@ os_check() {
   command -v systemctl >/dev/null || die "'systemctl' is not installed."
 }
 
+# RHEL has no Xcode, so the superagent is the Claude Code binary that the Claude Agent SDK includes.
+# It keeps its login in its own config folder, not in your home folder.
+os_superagent() {
+  SUPERAGENT_BIN="$(cd "$ROOT/bridge" && node -p 'require.resolve(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`)')" \
+    || die "The Claude Agent SDK has no Claude Code binary for this platform."
+  CLAUDE_CONFIG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/sub-bridge/claude"
+  mkdir -p "$CLAUDE_CONFIG_DIR" && chmod 700 "$CLAUDE_CONFIG_DIR"
+  SUPERAGENT_LOGIN_HINT="Run 'CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR $SUPERAGENT_BIN auth login', then run this script again."
+}
+
+superagent_run() { CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" "$SUPERAGENT_BIN" "$@"; }
+
 os_network() {
   HOST_IP="$(docker network inspect "$NETWORK" -f '{{(index .IPAM.Config 0).Gateway}}')"
   [ -n "$HOST_IP" ] || die "Docker network $NETWORK has no gateway address."
   SUB_BIND="$HOST_IP"
-  SUB_URL_FOR_CONTAINERS="http://$HOST_IP:$CLAUDE_SUB_PORT"
-  SUB_URL_FOR_HOST="http://$HOST_IP:$CLAUDE_SUB_PORT"
+  SUB_URL_FOR_CONTAINERS="http://$HOST_IP:$SUPERAGENT_PORT"
+  SUB_URL_FOR_HOST="http://$HOST_IP:$SUPERAGENT_PORT"
   # Run as your user so the memory files stay yours. ':z' lets SELinux allow the bind mounts.
   MEMORY_RUN_USER="$(id -u):$(id -g)"
   MEMORY_MOUNT_OPTS=":z"
@@ -103,7 +115,7 @@ os_start_sub_bridge() {
   mkdir -p "$UNIT_DIR"
   cat > "$UNIT_DIR/$UNIT" <<EOF
 [Unit]
-Description=sub-bridge: Claude subscription endpoint for Bifrost
+Description=sub-bridge: superagent endpoint for Bifrost
 After=default.target
 
 [Service]

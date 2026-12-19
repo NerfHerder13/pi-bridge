@@ -12,15 +12,14 @@ This setup does not change `~/.pi/agent`.
 
 ```text
 pi ──> Bifrost (127.0.0.1:8080) ──┬──> gateway
-                                  ├──> sub-bridge (this host) ──> Claude Code ──> Anthropic
+                                  ├──> sub-bridge (this host) ──> superagent ──> Anthropic
                                   └──> /mcp/memory ──> Basic Memory (basic-memory-pi) ──> ~/memory-palace
 ```
 
 - `sub-bridge` is a small HTTP server in `bridge/server.ts`. Its only npm dependency is the Claude Agent SDK (`@anthropic-ai/claude-agent-sdk`).
-- For each conversation, `sub-bridge` starts the Claude Code binary that the SDK includes. You do not install Claude Code yourself.
-- Claude Code keeps its login and its `.claude.json` in `~/.local/state/sub-bridge/claude`, not in your home folder.
-- `sub-bridge` never reads or sends your Claude token. Only Claude Code talks to Anthropic.
-- Claude Code never talks to the gateway.
+- `sub-bridge` starts the superagent through the SDK for each conversation. The superagent is the official Claude Code binary and uses your own login. On macOS it is the Claude agent that Xcode downloads and updates. On RHEL 9 it is the Claude Code binary that the SDK includes, with its login and `.claude.json` in `~/.local/state/sub-bridge/claude`. You do not install Claude Code yourself on RHEL 9.
+- `sub-bridge` never reads or sends your Claude token. Only the superagent talks to Anthropic.
+- The superagent never talks to the gateway.
 - For the `bifrost/auto` model, Bifrost sorts each request into the tier `SIMPLE`, `MEDIUM`, or `COMPLEX`. A small local model (`tev1:0.8b` in the `ollama-pi` container) does the sorting.
 - `bifrost/routing.json` gives the model for each tier. If this file is missing, `install.sh` makes it from `bifrost/routing.example.json`.
 - Bifrost also serves the memory palace as the MCP server `/mcp/memory`. See [Memory palace](#memory-palace).
@@ -34,13 +33,15 @@ pi ──> Bifrost (127.0.0.1:8080) ──┬──> gateway
 | `bifrost/routing.json` | The model for each tier, the fallback model, and the extra models that pi shows. You edit this file. Do not commit it. |
 | `bifrost/routing.example.json` | A template for `bifrost/routing.json`. It uses only Claude subscription models. |
 | `bin/render-bifrost-config.py` | Makes `bifrost/config.json` and `models.json` from `bifrost/routing.json`. |
-| `bridge/server.ts` | The server that connects Bifrost to Claude Code. |
+| `bridge/server.ts` | The server that connects Bifrost to the superagent. |
 | `extensions/jank/` | The jank extension. It adds worker, merge, and research tools to pi. |
 | `skills/jank/`, `skills/jank-research/` | The pi skills that tell the orchestrator how to use jank. |
 | `extensions/git-guard/` | Blocks `git commit` and `git push` in the pi `bash` tool. Adds the `git_commit` and `git_push` tools. |
 | `extensions/mac-guard/` | Blocks `bash`, `write`, and `edit` calls that would delete or overwrite macOS settings: `~/Library`, `/Library`, `/Applications`, `/System`, `/etc`, `/var/db`, and settings tools such as `defaults delete`, `profiles remove`, and `security delete-*`. It also runs in jank workers. |
 | `extensions/radius-guard/` | Blocks Radius (radius.pi.dev), Earendil's hosted service: no Radius models, no `/login radius`, and no `/share` or `/bug` uploads to Radius. |
 | `skills/commit/` | The pi skill that reviews changes and writes a commit message with you. |
+| `skills/humanizer/` | A vendored copy of blader/humanizer v4.0.0 (MIT). Rewrites AI-sounding prose on request. |
+| `skills/reverse-engineer-anything/` | A vendored copy of the morluto/rea skill from rea-agents 6.10.1 (MIT). It uses the `rea` MCP server in `mcp.json` to inspect binaries, Electron apps, .NET assemblies, firmware and websites. |
 | `git-identities.json` | The commit email for each git host. You make this file from `git-identities.example.json`. Do not commit it. |
 | `herdr/Containerfile` | Builds the Herdr app from source on Rocky Linux 9. |
 | `bin/pi-bridge` | Launcher. It sets `PI_CODING_AGENT_DIR` to this directory and starts pi. |
@@ -85,14 +86,16 @@ Docker Desktop is not used. The installer stops if the `docker` CLI connects to 
 
 ### Both workstations
 
-1. Make sure that `node --version` shows 22.18 or later.
-2. Copy the template for the machine settings:
+1. Log the superagent in with your Claude subscription. On macOS, open Xcode, go to **Settings** > **Intelligence**, get the Claude agent, and sign in. On RHEL 9, the first run of the installer stops and shows an `auth login` command. Run that command, log in, and run the installer again.
+2. The installer checks the login and stops if the superagent is not logged in with `claude.ai`.
+3. Make sure that `node --version` shows 22.18 or later.
+4. Copy the template for the machine settings:
 
    ```bash
    cp .env.example .env
    ```
 
-3. In `.env`, set each value:
+5. In `.env`, set each value:
 
    | Variable | Value |
    |---|---|
@@ -102,7 +105,7 @@ Docker Desktop is not used. The installer stops if the `docker` CLI connects to 
    | `GATEWAY_CA_FILE` | The path to the CA certificate bundle for the gateway. Leave it empty if the gateway uses a public certificate. |
    | `GATEWAY_KEY_HEADER` | The name of an extra request header that carries the gateway key, if the gateway needs one. Leave it empty if the gateway reads the key only from `Authorization: Bearer`. |
 
-4. If `bifrost/routing.json` uses no gateway models, you can leave the `GATEWAY_` values empty.
+6. If `bifrost/routing.json` uses no gateway models, you can leave the `GATEWAY_` values empty.
 
 ## Install
 
@@ -112,13 +115,12 @@ Docker Desktop is not used. The installer stops if the `docker` CLI connects to 
    ~/working/personal/pi-config/install.sh
    ```
 
-2. The first time, the installer stops and shows a `claude auth login` command. Run that command, log in with your Claude subscription, and run the installer again.
-3. Make sure that the last step shows `Done`.
-4. If a step fails, read the error. The error names the log to examine.
+2. Make sure that the last step shows `Done`.
+3. If a step fails, read the error. The error names the log to examine.
 
 The installer does these steps:
 
-1. It installs the Claude Agent SDK in `bridge/node_modules` and makes sure that Claude Code is logged in.
+1. It installs the Claude Agent SDK in `bridge/node_modules` and makes sure that the superagent is logged in.
 2. It makes the secrets in `bifrost/.env` and `bridge/.env`.
 3. It makes the Docker network `pi-llm`.
 4. It makes `bifrost/config.json` and `models.json` from `bifrost/routing.json`.
@@ -163,7 +165,7 @@ To skip all tests, run `install.sh --no-test`.
 
 3. To pick a model, type `/model` in pi.
 4. Select `bifrost/auto` to let Bifrost pick the model for each request.
-5. Select a `bifrost/claude-sub/...` model to always use your Claude subscription.
+5. Select a `bifrost/superagent/...` model to always use your Claude subscription.
 
 ## Use Herdr
 
@@ -210,7 +212,7 @@ pi (Claude through sub-bridge) ──> codemode script ──> jank_worker × N 
 ```
 
 - Claude writes a `codemode` script. The script calls `jank_worker` for each part of the task.
-- Each worker is a separate pi process on a gateway model. A worker cannot use a `claude-sub` model.
+- Each worker is a separate pi process on a gateway model. A worker cannot use a `superagent` model.
 - A worker with a JSON Schema must return data that matches the schema. If the data does not match, jank tries the worker again, up to 3 times.
 - At most 4 workers run at the same time. To change this limit, set `JANK_CONCURRENCY` before you start pi.
 - Claude Code never sends a request to the gateway. Claude only reads the results of the workers.
@@ -277,7 +279,7 @@ You can still run `git commit` and `git push` yourself in a terminal, or with `!
 ## Change the routing
 
 1. Edit `bifrost/routing.json`.
-2. Write each model as `<provider>/<model>`. The provider is `claude-sub`, `openai`, or a provider ID from the gateway menu.
+2. Write each model as `<provider>/<model>`. The provider is `superagent`, `openai`, or a provider ID from the gateway menu.
 3. Run `install.sh` again.
 
 To add OpenAI models, export `OPENAI_API_KEY` before you run `install.sh`, and use `openai/<model>` in `bifrost/routing.json`.
@@ -313,9 +315,9 @@ Basic Memory changes notes:
 
 ## Limits and safety
 
-- `sub-bridge` stops a request when Claude Code reports that the request uses Extra Usage. You are not billed for Extra Usage through this setup.
+- `sub-bridge` stops a request when the superagent reports that the request uses Extra Usage. You are not billed for Extra Usage through this setup.
 - Anthropic counts a request against your plan only when the system prompt looks like ordinary Claude Code use. `sub-bridge` keeps Claude Code's own system prompt and adds `SYSTEM.md` after it. Do not replace `SYSTEM.md` with a prompt from another tool.
-- A conversation on a `claude-sub` model keeps one Claude Code process open while pi runs tools. If pi does not send a tool result for 30 minutes, `sub-bridge` closes the process. The next request starts a new process with the history as text.
+- A conversation on a `superagent` model keeps one superagent process open while pi runs tools. If pi does not send a tool result for 30 minutes, `sub-bridge` closes the process. The next request starts a new process with the history as text.
 - On RHEL 9, `sub-bridge.service` is a systemd user service. It runs only while you are logged in, unless an administrator turns on lingering for your user.
 - On macOS, the launchd agent runs only while you are logged in.
 

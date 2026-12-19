@@ -4,15 +4,15 @@
     "timeout": "5s"
   },
   "tiers": {
-    "COMPLEX": "claude-sub/claude-opus-5-5",
-    "MEDIUM": "claude-sub/claude-sonnet-5-5",
-    "SIMPLE": "claude-sub/claude-haiku-5-5"
+    "COMPLEX": "superagent/claude-opus-5-5",
+    "MEDIUM": "superagent/claude-sonnet-5-5",
+    "SIMPLE": "superagent/claude-haiku-5-5"
   },
-  "fallback": "claude-sub/claude-opus-5-5",
+  "fallback": "superagent/claude-opus-5-5",
   "models": [
-    "claude-sub/claude-opus-5-5",
-    "claude-sub/claude-sonnet-5-5",
-    "claude-sub/claude-haiku-5-5",
-    "claude-sub/claude-fable-5-2"
+    "superagent/claude-opus-5-5",
+    "superagent/claude-sonnet-5-5",
+    "superagent/claude-haiku-5-5",
+    "superagent/claude-fable-5-2"
   ]
 }

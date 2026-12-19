@@ -13,8 +13,7 @@ OLLAMA_NAME="ollama-pi"
 BASIC_MEMORY_NAME="basic-memory-pi"
 MEMORY_URL="http://$BASIC_MEMORY_NAME:8000/mcp"
 BIFROST_PORT="${BIFROST_PORT:-8080}"
-CLAUDE_SUB_PORT="${CLAUDE_SUB_PORT:-8090}"
-CLAUDE_CONFIG_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/sub-bridge/claude"
+SUPERAGENT_PORT="${SUPERAGENT_PORT:-8090}"
 [ -f "$ROOT/.env" ] || { echo "ERROR: $ROOT/.env is missing. Copy .env.example to .env and set the values." >&2; exit 1; }
 set -a
 . "$ROOT/.env"
@@ -85,20 +84,23 @@ node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(
 docker info >/dev/null 2>&1 || die "Docker is not running, or your user cannot use it."
 os_check
 npm ci --prefix "$ROOT/bridge" --no-audit --no-fund --loglevel=error || die "npm could not install the Claude Agent SDK in bridge/."
-CLAUDE_BIN="$(cd "$ROOT/bridge" && node -p 'require.resolve(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`)')" \
-  || die "The Claude Agent SDK has no Claude Code binary for this platform."
-mkdir -p "$CLAUDE_CONFIG_HOME" && chmod 700 "$CLAUDE_CONFIG_HOME"
-CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_HOME" "$CLAUDE_BIN" auth status 2>/dev/null | py -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("loggedIn") and d.get("authMethod")=="claude.ai" else 1)' \
-  || die "sub-bridge is not logged in with a Claude subscription. Run 'CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_HOME $CLAUDE_BIN auth login', then run this script again."
+# Sets SUPERAGENT_BIN and CLAUDE_CONFIG_DIR for the superagent that sub-bridge runs.
+os_superagent
+superagent_run auth status 2>/dev/null | py -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("loggedIn") and d.get("authMethod")=="claude.ai" else 1)' \
+  || die "The superagent is not logged in with a Claude subscription. $SUPERAGENT_LOGIN_HINT"
 NODE_BIN="$(readlink -f "$(command -v node)")"
 echo "Prerequisites OK for $OS."
 
 step "Write secrets"
 mkdir -p "$ROOT/bifrost" "$ROOT/bridge"
 for f in "$ENV_FILE" "$SUB_ENV_FILE"; do touch "$f"; chmod 600 "$f"; done
+# Rename the old CLAUDE_SUB_* settings to SUPERAGENT_*, so the existing key is kept.
+for f in "$ENV_FILE" "$SUB_ENV_FILE"; do
+  sed -e 's/^CLAUDE_SUB_CLAUDE_BIN=/SUPERAGENT_BIN=/' -e 's/^CLAUDE_SUB_/SUPERAGENT_/' "$f" > "$f.tmp" && chmod 600 "$f.tmp" && mv "$f.tmp" "$f"
+done
 [ -n "$(env_get "$ENV_FILE" BIFROST_VK_PI)" ] || env_set "$ENV_FILE" BIFROST_VK_PI "sk-bf-$(openssl rand -hex 24)"
 [ -n "$(env_get "$ENV_FILE" BIFROST_ADMIN_PASSWORD)" ] || env_set "$ENV_FILE" BIFROST_ADMIN_PASSWORD "$(openssl rand -base64 24 | tr -d '/+=')"
-[ -n "$(env_get "$ENV_FILE" CLAUDE_SUB_KEY)" ] || env_set "$ENV_FILE" CLAUDE_SUB_KEY "$(openssl rand -hex 32)"
+[ -n "$(env_get "$ENV_FILE" SUPERAGENT_KEY)" ] || env_set "$ENV_FILE" SUPERAGENT_KEY "$(openssl rand -hex 32)"
 { grep -v '^ANTHROPIC_' "$ENV_FILE" || true; } > "$ENV_FILE.tmp" && chmod 600 "$ENV_FILE.tmp" && mv "$ENV_FILE.tmp" "$ENV_FILE"
 echo "Secrets are in bifrost/.env and bridge/.env (mode 600)."
 
@@ -114,7 +116,7 @@ if [ ! -f "$ROOT/bifrost/routing.json" ]; then
 fi
 NEEDS="$(py "$ROOT/bin/render-bifrost-config.py" \
   --routing "$ROOT/bifrost/routing.json" --gateway-menu "$GATEWAY_MENU" --gateway-ca "$GATEWAY_CA_FILE" --gateway-key-header "$GATEWAY_KEY_HEADER" \
-  --claude-sub-url "$SUB_URL_FOR_CONTAINERS" \
+  --superagent-url "$SUB_URL_FOR_CONTAINERS" \
   --vk-command "!sed -n 's/^BIFROST_VK_PI=//p' $ENV_FILE" \
   --bifrost-url "http://127.0.0.1:$BIFROST_PORT/anthropic" --memory-url "$MEMORY_URL" \
   --out "$ROOT/bifrost/config.json" --pi-models-out "$ROOT/models.json")"
@@ -204,11 +206,11 @@ os_install_herdr
 rm -f "$ROOT/extensions/herdr-agent-state.ts"
 
 step "Start sub-bridge"
-env_set "$SUB_ENV_FILE" CLAUDE_SUB_KEY "$(env_get "$ENV_FILE" CLAUDE_SUB_KEY)"
-env_set "$SUB_ENV_FILE" CLAUDE_SUB_HOST "$SUB_BIND"
-env_set "$SUB_ENV_FILE" CLAUDE_SUB_PORT "$CLAUDE_SUB_PORT"
-{ grep -v '^CLAUDE_SUB_CLAUDE_BIN=' "$SUB_ENV_FILE" || true; } > "$SUB_ENV_FILE.tmp" && chmod 600 "$SUB_ENV_FILE.tmp" && mv "$SUB_ENV_FILE.tmp" "$SUB_ENV_FILE"
-env_set "$SUB_ENV_FILE" CLAUDE_SUB_CONFIG_DIR "$CLAUDE_CONFIG_HOME"
+env_set "$SUB_ENV_FILE" SUPERAGENT_KEY "$(env_get "$ENV_FILE" SUPERAGENT_KEY)"
+env_set "$SUB_ENV_FILE" SUPERAGENT_HOST "$SUB_BIND"
+env_set "$SUB_ENV_FILE" SUPERAGENT_PORT "$SUPERAGENT_PORT"
+env_set "$SUB_ENV_FILE" SUPERAGENT_BIN "$SUPERAGENT_BIN"
+[ -z "${CLAUDE_CONFIG_DIR:-}" ] || env_set "$SUB_ENV_FILE" CLAUDE_CONFIG_DIR "$CLAUDE_CONFIG_DIR"
 os_start_sub_bridge
 for _ in $(seq 30); do curl -sf "$SUB_URL_FOR_HOST/health" >/dev/null 2>&1 && break; sleep 1; done
 curl -sf "$SUB_URL_FOR_HOST/health" >/dev/null || { os_sub_bridge_log_tail; die "sub-bridge did not start."; }
@@ -266,7 +268,7 @@ docker start "$BIFROST_NAME" >/dev/null
 for _ in $(seq 60); do curl -sf "http://127.0.0.1:$BIFROST_PORT/health" >/dev/null 2>&1 && break; sleep 1; done
 curl -sf "http://127.0.0.1:$BIFROST_PORT/health" >/dev/null || { docker logs --tail 30 "$BIFROST_NAME" >&2; die "Bifrost did not become healthy."; }
 echo "Bifrost is healthy on http://127.0.0.1:$BIFROST_PORT."
-if grep -q '"claude-sub"' "$ROOT/bifrost/config.json"; then
+if grep -q '"superagent"' "$ROOT/bifrost/config.json"; then
   docker exec "$BIFROST_NAME" wget -q -T 5 -O /dev/null "$SUB_URL_FOR_CONTAINERS/health" \
     || die "Bifrost cannot reach sub-bridge at $SUB_URL_FOR_CONTAINERS from inside its container."
   echo "Bifrost reaches sub-bridge at $SUB_URL_FOR_CONTAINERS."
@@ -297,12 +299,12 @@ bridge = file_hash(os.path.join(root, "bridge/server.ts")) + file_hash(os.path.j
 models = [m["id"] for m in json.load(open(os.path.join(root, "models.json")))["providers"]["bifrost"]["models"] if m["id"] != "auto"]
 for m in models:
     provider = m.split("/", 1)[0]
-    print(digest(image, m, config["providers"].get(provider), bridge if provider == "claude-sub" else ""), m)
+    print(digest(image, m, config["providers"].get(provider), bridge if provider == "superagent" else ""), m)
 files = ["bifrost/config.json", "models.json", "settings.json", "SYSTEM.md", "bridge/server.ts", "bridge/package-lock.json"]
 print(digest(image, os.path.realpath(pi_bin), *[file_hash(os.path.join(root, f)) for f in files]), "pi:bifrost/auto")
 EOF
 )"
-  REQUIRED="$(py -c 'import json,sys; r=json.load(open(sys.argv[1])); print(" ".join({*r["tiers"].values(), r.get("fallback", "claude-sub/claude-opus-5-5"), *r.get("fallbacks", [])}))' "$ROOT/bifrost/routing.json")"
+  REQUIRED="$(py -c 'import json,sys; r=json.load(open(sys.argv[1])); print(" ".join({*r["tiers"].values(), r.get("fallback", "superagent/claude-opus-5-5"), *r.get("fallbacks", [])}))' "$ROOT/bifrost/routing.json")"
   FAILED=""
   WARNED=""
   while read -r key model; do
@@ -349,7 +351,7 @@ fi
 step "Done"
 cat <<EOF
 Start pi:          pi-bridge  (symlink at $LINK)
-Pick a model:      /model in pi. bifrost/auto lets Bifrost choose; bifrost/claude-sub/* uses your Claude subscription.
+Pick a model:      /model in pi. bifrost/auto lets Bifrost choose; bifrost/superagent/* uses your Claude subscription.
 Bifrost dashboard: http://127.0.0.1:$BIFROST_PORT  (user: admin, password: BIFROST_ADMIN_PASSWORD in bifrost/.env)
 sub-bridge logs:   $SUB_BRIDGE_LOG_COMMAND
 Memory palace:     $MEMORY_DIR  (Basic Memory in container $BASIC_MEMORY_NAME; pi tools mcp__memory__*)
