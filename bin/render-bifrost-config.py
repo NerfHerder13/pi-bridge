@@ -10,7 +10,7 @@ CHAT_NPM = "@ai-sdk/openai-compatible"
 # A gateway Responses row (ai-gateway ADR 0062): npm @ai-sdk/openai and a baseURL of exactly <gateway>/v1/<route>/v1.
 RESPONSES_NPM = "@ai-sdk/openai"
 RESPONSES_BASE_RE = re.compile(r"^https://[^/]+/v1/[a-z0-9.-]{1,64}/v1$")
-CLAUDE_SUB_LIMITS = {
+SUPERAGENT_LIMITS = {
     "claude-opus-5-6": (1000000, 128000),
     "claude-sonnet-5-6": (1000000, 128000),
     "claude-opus-5-5": (1000000, 128000),
@@ -29,14 +29,14 @@ def parse_target(value, where):
     if not isinstance(value, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*/[A-Za-z0-9._:-]+", value):
         fail(f"{where}: '{value}' is not '<provider>/<model>'")
     if value.startswith("icr-claude-"):
-        fail(f"{where}: '{value}' is a gateway Claude model, which is not elected for this program. Use claude-sub/* instead.")
+        fail(f"{where}: '{value}' is a gateway Claude model, which is not elected for this program. Use superagent/* instead.")
     return tuple(value.split("/", 1))
 
 
 def gateway_entry(menu, provider_id, model):
     entry = menu.get(provider_id)
     if entry is None:
-        fail(f"'{provider_id}' is not claude-sub, openai, or a provider in the gateway menu")
+        fail(f"'{provider_id}' is not superagent, openai, or a provider in the gateway menu")
     if model not in (entry.get("models") or {}):
         fail(f"'{provider_id}' has no model '{model}' in the gateway menu")
     npm = entry.get("npm")
@@ -115,12 +115,12 @@ def gateway_provider(entry, provider_id, ca_pem, key_header):
     }
 
 
-def claude_sub_provider(url):
+def superagent_provider(url):
     return {
-        "keys": [{"name": "claude-sub-key", "value": "env.CLAUDE_SUB_KEY", "models": ["*"], "weight": 1}],
+        "keys": [{"name": "superagent-key", "value": "env.SUPERAGENT_KEY", "models": ["*"], "weight": 1}],
         "network_config": {
             "base_url": url,
-            "extra_headers": {"x-sub-bridge-key": "env.CLAUDE_SUB_KEY"},
+            "extra_headers": {"x-sub-bridge-key": "env.SUPERAGENT_KEY"},
             "default_request_timeout_in_seconds": 1800,
             "stream_idle_timeout_in_seconds": 1800,
             "allow_private_network": True,
@@ -145,7 +145,7 @@ def main():
     ap.add_argument("--gateway-menu", default="")
     ap.add_argument("--gateway-ca", default="")
     ap.add_argument("--gateway-key-header", default="")
-    ap.add_argument("--claude-sub-url", required=True)
+    ap.add_argument("--superagent-url", required=True)
     ap.add_argument("--vk-command", required=True)
     ap.add_argument("--bifrost-url", required=True)
     ap.add_argument("--memory-url", default="")
@@ -160,7 +160,7 @@ def main():
         fail(f"routing.json tiers is missing {', '.join(missing)}")
     classifier = routing.get("classifier") or {}
     targets = {t: parse_target(tiers[t], f"tiers.{t}") for t in TIERS}
-    fallback = parse_target(routing.get("fallback", "claude-sub/claude-opus-5-6"), "fallback")
+    fallback = parse_target(routing.get("fallback", "superagent/claude-opus-5-6"), "fallback")
     chain = [parse_target(m, "fallbacks") for m in routing.get("fallbacks", [])] or [fallback]
     listed = [parse_target(m, "models") for m in routing.get("models", [])]
     every = []
@@ -206,15 +206,15 @@ def main():
     needs = set()
     limits = {}
     names = {}
-    thinking = {}  # True: claude-sub (adaptive); a dict: a gateway level map; None: no thinking
+    thinking = {}  # True: superagent (adaptive); a dict: a gateway level map; None: no thinking
     for provider, model in every:
-        if provider == "claude-sub":
-            if model not in CLAUDE_SUB_LIMITS:
-                fail(f"claude-sub does not know the limits of '{model}'; add it to CLAUDE_SUB_LIMITS")
-            providers.setdefault("claude-sub", claude_sub_provider(args.claude_sub_url))
-            needs.add("CLAUDE_SUB_KEY")
-            limits[(provider, model)] = CLAUDE_SUB_LIMITS[model]
-            names[(provider, model)] = f"{model} (Claude subscription)"
+        if provider == "superagent":
+            if model not in SUPERAGENT_LIMITS:
+                fail(f"superagent does not know the limits of '{model}'; add it to SUPERAGENT_LIMITS")
+            providers.setdefault("superagent", superagent_provider(args.superagent_url))
+            needs.add("SUPERAGENT_KEY")
+            limits[(provider, model)] = SUPERAGENT_LIMITS[model]
+            names[(provider, model)] = f"{model} (superagent)"
             thinking[(provider, model)] = True
         elif provider == "openai":
             providers.setdefault("openai", {"keys": [{"name": "openai-key", "value": "env.OPENAI_API_KEY", "models": ["*"], "weight": 1}]})
@@ -235,7 +235,7 @@ def main():
     for p in providers:
         if p == "ollama":
             continue
-        allowed = ["regex:claude-.*"] if p == "claude-sub" else ["*"]
+        allowed = ["regex:claude-.*"] if p == "superagent" else ["*"]
         provider_configs.append({"provider": p, "allowed_models": allowed, "key_ids": ["*"]})
 
     def target_obj(provider, model):
@@ -329,7 +329,7 @@ def main():
 
     tier_limits = [limits[targets[t]] for t in TIERS] + [limits[fallback]]
     # auto takes pi's thinking level only when every model it routes to by rule is a Claude subscription model.
-    auto_thinks = all(p == "claude-sub" for p, _ in [*targets.values(), fallback])
+    auto_thinks = all(p == "superagent" for p, _ in [*targets.values(), fallback])
     auto = {
         "id": "auto",
         "name": "Auto (Bifrost picks the model)",
@@ -347,11 +347,11 @@ def main():
             "id": f"{provider}/{model}",
             "name": names[(provider, model)],
             "reasoning": thinking[(provider, model)] is not None,
-            "input": ["text", "image"] if provider == "claude-sub" else ["text"],
+            "input": ["text", "image"] if provider == "superagent" else ["text"],
             "contextWindow": context,
             "maxTokens": output,
         }
-        if provider == "claude-sub":
+        if provider == "superagent":
             entry["compat"] = {"forceAdaptiveThinking": True}
         elif thinking[(provider, model)]:
             entry["thinkingLevelMap"] = thinking[(provider, model)]

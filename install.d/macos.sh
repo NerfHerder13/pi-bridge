@@ -12,10 +12,31 @@ os_check() {
   docker info -f '{{.ServerVersion}}' >/dev/null 2>&1 || die "The docker CLI cannot reach dockerd. In Rancher Desktop, set Container Engine to dockerd (moby)."
 }
 
+# The superagent is the Claude Code agent that Xcode downloads, and Xcode keeps it up to date.
+# SUPERAGENT_BIN is the folder with one subfolder per version. sub-bridge runs the newest one,
+# so an Xcode update does not break the path.
+XCODE_AGENT="$HOME/Library/Developer/Xcode/CodingAssistant"
+SUPERAGENT_LOGIN_HINT="In Xcode, open Settings > Intelligence, get the Claude agent and sign in, then run this script again."
+
+os_superagent() {
+  SUPERAGENT_BIN="$XCODE_AGENT/Agents/claude"
+  CLAUDE_CONFIG_DIR="$XCODE_AGENT/ClaudeAgentConfig"
+  [ -x "$(newest_superagent)" ] || die "Xcode's Claude agent is not installed. $SUPERAGENT_LOGIN_HINT"
+  echo "Using the superagent from Xcode: $(newest_superagent)"
+}
+
+newest_superagent() {
+  local v
+  v="$(ls "$SUPERAGENT_BIN" 2>/dev/null | py -c 'import sys; vs=[l.strip() for l in sys.stdin if l.strip()[:1].isdigit()]; print(max(vs, key=lambda s: [int(x) for x in s.split(".")]) if vs else "")')"
+  [ -n "$v" ] && echo "$SUPERAGENT_BIN/$v/claude"
+}
+
+superagent_run() { CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" "$(newest_superagent)" "$@"; }
+
 os_network() {
   SUB_BIND="127.0.0.1"
-  SUB_URL_FOR_CONTAINERS="http://host.docker.internal:$CLAUDE_SUB_PORT"
-  SUB_URL_FOR_HOST="http://127.0.0.1:$CLAUDE_SUB_PORT"
+  SUB_URL_FOR_CONTAINERS="http://host.docker.internal:$SUPERAGENT_PORT"
+  SUB_URL_FOR_HOST="http://127.0.0.1:$SUPERAGENT_PORT"
   # Rancher Desktop shares your home folder over virtiofs. Container root writes files as you,
   # and a non-root user cannot chmod there, which Basic Memory does at startup.
   MEMORY_RUN_USER="0:0"

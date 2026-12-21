@@ -1,34 +1,63 @@
 import http from "node:http";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readdirSync, statSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { query, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 
-const HOST = process.env.CLAUDE_SUB_HOST ?? "127.0.0.1";
-const PORT = Number(process.env.CLAUDE_SUB_PORT ?? "8090");
-const KEY = process.env.CLAUDE_SUB_KEY ?? "";
-const WORKDIR = process.env.CLAUDE_SUB_WORKDIR ?? `${process.env.HOME}/.local/state/sub-bridge/work`;
-const CLAUDE_BIN = process.env.CLAUDE_SUB_CLAUDE_BIN || undefined;
-const CONFIG_DIR = process.env.CLAUDE_SUB_CONFIG_DIR || `${process.env.HOME}/.local/state/sub-bridge/claude`;
-const IDLE_MS = Number(process.env.CLAUDE_SUB_IDLE_MS ?? String(30 * 60 * 1000));
+const HOST = process.env.SUPERAGENT_HOST ?? "127.0.0.1";
+const PORT = Number(process.env.SUPERAGENT_PORT ?? "8090");
+const KEY = process.env.SUPERAGENT_KEY ?? "";
+const WORKDIR = process.env.SUPERAGENT_WORKDIR ?? `${process.env.HOME}/.local/state/sub-bridge/work`;
+const SUPERAGENT_BIN = process.env.SUPERAGENT_BIN || undefined;
+
+// SUPERAGENT_BIN is a binary, or a folder with one subfolder per version (Xcode's agent
+// folder). For a folder, each spawn runs the newest version, so updates need no restart.
+const parts = (s: string) => s.split(".").map(Number);
+const newer = (a: string, b: string) => {
+  const x = parts(a), y = parts(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
+  return false;
+};
+
+// The SDK hands MCP servers to Claude Code over stdin by default, which Claude Code reads only
+// from this version on. An older agent (Xcode can lag behind the SDK) gets them on its command
+// line instead. That puts the per-turn MCP URL, token included, where local users can see it
+// in `ps`, so it is used only while the agent is too old.
+const MIN_STDIN_MCP_VERSION = "2.1.326";
+function mcpDeliveryFor(bin: string | undefined): "argv" | undefined {
+  const v = bin?.match(/\/(\d+(?:\.\d+)*)\/claude$/)?.[1];
+  return v && newer(MIN_STDIN_MCP_VERSION, v) ? "argv" : undefined;
+}
+
+function superagentBin(): string | undefined {
+  if (!SUPERAGENT_BIN) return undefined;
+  try {
+    if (!statSync(SUPERAGENT_BIN).isDirectory()) return SUPERAGENT_BIN;
+  } catch {
+    return SUPERAGENT_BIN;
+  }
+  const versions = readdirSync(SUPERAGENT_BIN).filter((v) => /^\d+(\.\d+)*$/.test(v));
+  if (!versions.length) throw new Error(`no superagent version in ${SUPERAGENT_BIN}`);
+  return `${SUPERAGENT_BIN}/${versions.reduce((a, b) => (newer(b, a) ? b : a))}/claude`;
+}
+const IDLE_MS = Number(process.env.SUPERAGENT_IDLE_MS ?? String(30 * 60 * 1000));
 const MAX_BODY = 64 * 1024 * 1024;
 const MODEL_RE = /^claude-[a-z0-9-]+$/;
-const MODELS = (process.env.CLAUDE_SUB_MODELS ?? "claude-opus-5-6,claude-sonnet-5-6,claude-opus-5-5,claude-sonnet-5-5,claude-haiku-5-5,claude-fable-5-2").split(",").map((m) => m.trim()).filter(Boolean);
+const MODELS = (process.env.SUPERAGENT_MODELS ?? "claude-opus-5-6,claude-sonnet-5-6,claude-opus-5-5,claude-sonnet-5-5,claude-haiku-5-5,claude-fable-5-2").split(",").map((m) => m.trim()).filter(Boolean);
 const MCP_NAME = "c";
 const PREFIX = `mcp__${MCP_NAME}__`;
 const TOOL_USE_ID_META = "claudecode/toolUseId";
 const TOOL_NOTE = "The tools available in this conversation come from the client application and run on the client's machine. Use them as the client's instructions describe. The working directory in your environment section is a placeholder: use the working directory and paths that the client's instructions give, and use relative paths when the client gives no directory.";
-const CLAUDE_SETTINGS = {
+const SUPERAGENT_SETTINGS = {
   includeGitInstructions: false,
   claudeMdExcludes: ["**/CLAUDE.md", "**/AGENTS.md", "**/.claude/rules/**"],
 };
 
 if (KEY.length < 32) {
-  console.error("sub-bridge: CLAUDE_SUB_KEY must be set to a secret of 32 or more characters");
+  console.error("sub-bridge: SUPERAGENT_KEY must be set to a secret of 32 or more characters");
   process.exit(1);
 }
 mkdirSync(WORKDIR, { recursive: true });
-mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
 
 type Block = Record<string, any>;
 type ApiMessage = { role: "user" | "assistant"; content: string | Block[] };
@@ -158,11 +187,10 @@ function childEnv(body: Block): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue;
-    if (k.startsWith("ANTHROPIC_") || k.startsWith("CLAUDE_SUB_") || k.startsWith("CLAUDE_CODE_USE_")) continue;
+    if (k.startsWith("ANTHROPIC_") || k.startsWith("SUPERAGENT_") || k.startsWith("CLAUDE_CODE_USE_")) continue;
     if (k === "CLAUDECODE" || k.startsWith("CLAUDE_CODE_SESSION") || k === "CLAUDE_CODE_ENTRYPOINT" || k.startsWith("CLAUDE_CODE_MESSAGING") || k === "CLAUDE_CODE_CHILD_SESSION") continue;
     env[k] = v;
   }
-  env.CLAUDE_CONFIG_DIR = CONFIG_DIR;
   env.ENABLE_CLAUDEAI_MCP_SERVERS = "0";
   env.DISABLE_AUTO_COMPACT = "1";
   env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
@@ -306,7 +334,7 @@ function handleStreamEvent(live: Live, ev: Block) {
   }
 }
 
-function handleClaudeMessage(live: Live, msg: Block) {
+function handleAgentMessage(live: Live, msg: Block) {
   if (msg.type === "stream_event") {
     if (!msg.parent_tool_use_id) handleStreamEvent(live, msg.event);
   } else if (msg.type === "rate_limit_event") {
@@ -321,11 +349,11 @@ function handleClaudeMessage(live: Live, msg: Block) {
   } else if (msg.type === "assistant" && msg.error) {
     const err = String(msg.error);
     const status = err === "rate_limit" ? 429 : err === "authentication_failed" ? 401 : err === "billing_error" ? 402 : 502;
-    failLive(live, status, status === 429 ? "rate_limit_error" : "api_error", `Claude Code reported ${err}: ${textOf(msg.message?.content)}`);
+    failLive(live, status, status === 429 ? "rate_limit_error" : "api_error", `superagent reported ${err}: ${textOf(msg.message?.content)}`);
   } else if (msg.type === "result") {
     if (msg.subtype !== "success" || msg.is_error) {
       const detail = (msg.errors ?? []).join("; ") || msg.result || msg.subtype;
-      failLive(live, 502, "api_error", `Claude Code ended with ${msg.subtype}: ${detail}`);
+      failLive(live, 502, "api_error", `superagent ended with ${msg.subtype}: ${detail}`);
     } else {
       cleanup(live, "result");
     }
@@ -363,10 +391,13 @@ function startFresh(body: Block, sink: Sink, mcpPort: number) {
   const effort = effortOf(body);
   if (tools.length) liveByMcpToken.set(live.mcpToken, live);
   let stderr = "";
+  const bin = superagentBin();
+  const mcpServersDelivery = mcpDeliveryFor(bin);
   const q = query({
     prompt: input(),
     options: {
-      pathToClaudeCodeExecutable: CLAUDE_BIN,
+      pathToClaudeCodeExecutable: bin,
+      ...(mcpServersDelivery ? { mcpServersDelivery } : {}),
       cwd: WORKDIR,
       env: childEnv(body),
       model: body.model,
@@ -376,7 +407,7 @@ function startFresh(body: Block, sink: Sink, mcpPort: number) {
       strictMcpConfig: true,
       permissionMode: "dontAsk",
       settingSources: [],
-      settings: CLAUDE_SETTINGS,
+      settings: SUPERAGENT_SETTINGS,
       persistSession: false,
       includePartialMessages: true,
       systemPrompt: { type: "preset", preset: "claude_code", ...(append ? { append } : {}) },
@@ -391,11 +422,11 @@ function startFresh(body: Block, sink: Sink, mcpPort: number) {
     try {
       for await (const msg of q) {
         if (live.done) break;
-        handleClaudeMessage(live, msg as Block);
+        handleAgentMessage(live, msg as Block);
       }
-      if (!live.done) failLive(live, 502, "api_error", `Claude Code stopped before the turn finished. ${stderr.trim().slice(-600)}`);
+      if (!live.done) failLive(live, 502, "api_error", `superagent stopped before the turn finished. ${stderr.trim().slice(-600)}`);
     } catch (e) {
-      if (!live.done) failLive(live, 502, "api_error", `Claude Code failed: ${(e as Error).message}. ${stderr.trim().slice(-600)}`);
+      if (!live.done) failLive(live, 502, "api_error", `superagent failed: ${(e as Error).message}. ${stderr.trim().slice(-600)}`);
     }
   })();
   log({ live: live.id, event: "fresh", model: body.model, messages: body.messages.length, tools: tools.length, effort: effort ?? null, thinking: !thinkingDisabled(body) });
@@ -571,7 +602,7 @@ mcpServer.listen(0, "127.0.0.1", () => {
       }
     });
   });
-  server.listen(PORT, HOST, () => log({ event: "listening", host: HOST, port: PORT, mcp_port: mcpPort, claude: CLAUDE_BIN ?? "claude-agent-sdk", config_dir: CONFIG_DIR, models: MODELS }));
+  server.listen(PORT, HOST, () => log({ event: "listening", host: HOST, port: PORT, mcp_port: mcpPort, superagent: SUPERAGENT_BIN ?? "claude-agent-sdk", models: MODELS }));
   for (const sig of ["SIGINT", "SIGTERM"]) {
     process.on(sig, () => {
       for (const live of new Set([...liveByToolUse.values(), ...liveByMcpToken.values()])) cleanup(live, "shutdown");
