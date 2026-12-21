@@ -29,7 +29,7 @@ Call these from `codemode` scripts as `tools.<name>(args)`. They return objects.
 | `icr-gemini-4-hydrogen/gemini-4-hydrogen` | Default. |
 | `icr-gpt56-luna-think/gpt-5.6-luna-responses` | Verifiers and skeptics, a second GPT opinion next to Terra. |
 | `icr-gpt56-terra-think/gpt-5.6-terra-responses` | Harder tasks, verifiers, judges. |
-| `icr-gemini-4-argon/gemini-4-argon` | A second model family for verify panels, so a check does not share GPT's blind spots. Also inputs too large for the others (1M-token context). Slow, about 5 s per call, so do not use it for finders or bulk work. |
+| `icr-gemini-4-neon/gemini-4-neon` | A second model family for verify panels, so a check does not share GPT's blind spots. Also inputs too large for the others (1M-token context). |
 
 Use only these four models for workers.
 
@@ -50,7 +50,7 @@ Fan out and verify. Each finding gets three skeptics on three models. Keep it wh
 ```js
 const FINDINGS = {type:"object", properties:{findings:{type:"array", items:{type:"object", properties:{file:{type:"string"}, line:{type:"number"}, claim:{type:"string"}, evidence:{type:"string"}}, required:["file","line","claim","evidence"]}}}, required:["findings"]};
 const VERDICT = {type:"object", properties:{refuted:{type:"boolean"}, reason:{type:"string"}}, required:["refuted","reason"]};
-const SKEPTICS = ["icr-gpt56-terra-think/gpt-5.6-terra-responses", "icr-gpt56-luna-think/gpt-5.6-luna-responses", "icr-gemini-4-argon/gemini-4-argon"];
+const SKEPTICS = ["icr-gpt56-terra-think/gpt-5.6-terra-responses", "icr-gpt56-luna-think/gpt-5.6-luna-responses", "icr-gemini-4-neon/gemini-4-neon"];
 const areas = ["src/auth", "src/billing", "src/api"];
 const per = await Promise.all(areas.map(async (area) => {
   const f = await tools.jank_worker({ label: `find-${area}`, prompt: `Find real bugs in ${area}. Read the code. Report only bugs you can point to with a file and line.`, schema: FINDINGS });

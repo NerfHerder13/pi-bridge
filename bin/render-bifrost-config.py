@@ -11,6 +11,8 @@ CHAT_NPM = "@ai-sdk/openai-compatible"
 RESPONSES_NPM = "@ai-sdk/openai"
 RESPONSES_BASE_RE = re.compile(r"^https://[^/]+/v1/[a-z0-9.-]{1,64}/v1$")
 CLAUDE_SUB_LIMITS = {
+    "claude-opus-5-6": (1000000, 128000),
+    "claude-sonnet-5-6": (1000000, 128000),
     "claude-opus-5-5": (1000000, 128000),
     "claude-sonnet-5-5": (1000000, 128000),
     "claude-haiku-5-5": (1000000, 128000),
@@ -158,7 +160,7 @@ def main():
         fail(f"routing.json tiers is missing {', '.join(missing)}")
     classifier = routing.get("classifier") or {}
     targets = {t: parse_target(tiers[t], f"tiers.{t}") for t in TIERS}
-    fallback = parse_target(routing.get("fallback", "claude-sub/claude-opus-5-5"), "fallback")
+    fallback = parse_target(routing.get("fallback", "claude-sub/claude-opus-5-6"), "fallback")
     chain = [parse_target(m, "fallbacks") for m in routing.get("fallbacks", [])] or [fallback]
     listed = [parse_target(m, "models") for m in routing.get("models", [])]
     every = []

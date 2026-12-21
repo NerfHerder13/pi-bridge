@@ -1,7 +1,7 @@
 {
   "theme": "dark",
   "defaultProvider": "bifrost",
-  "defaultModel": "claude-sub/claude-opus-5-5",
+  "defaultModel": "claude-sub/claude-opus-5-6",
   "defaultThinkingLevel": "high",
   "enableInstallTelemetry": false,
   "enableAnalytics": false,

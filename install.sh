@@ -163,7 +163,7 @@ s["packages"] = [p for p in s.get("packages", []) if "pi-claude-bridge" not in p
 if not s["packages"]:
     s.pop("packages")
 s["defaultProvider"] = "bifrost"
-s["defaultModel"] = "claude-sub/claude-opus-5-5"
+s["defaultModel"] = "claude-sub/claude-opus-5-6"
 json.dump(s, open(path, "w"), indent=2)
 open(path, "a").write("\n")
 auth = os.path.join(root, "auth.json")
@@ -192,7 +192,7 @@ json.dump(m, open(path, "w"), indent=2)
 open(path, "a").write("\n")
 EOF
 chmod 600 "$ROOT/mcp.json"
-echo "pi uses provider 'bifrost'. The default model is claude-sub/claude-opus-5-5."
+echo "pi uses provider 'bifrost'. The default model is claude-sub/claude-opus-5-6."
 echo "pi reaches the memory palace through Bifrost at /mcp/memory (mcp.json)."
 
 step "Link the pi-bridge command"
@@ -315,7 +315,7 @@ files = ["bifrost/config.json", "models.json", "settings.json", "SYSTEM.md", "br
 print(digest(image, os.path.realpath(pi_bin), *[file_hash(os.path.join(root, f)) for f in files]), "pi:bifrost/auto")
 EOF
 )"
-  REQUIRED="$(py -c 'import json,sys; r=json.load(open(sys.argv[1])); print(" ".join({*r["tiers"].values(), r.get("fallback", "claude-sub/claude-opus-5-5"), *r.get("fallbacks", [])}))' "$ROOT/bifrost/routing.json")"
+  REQUIRED="$(py -c 'import json,sys; r=json.load(open(sys.argv[1])); print(" ".join({*r["tiers"].values(), r.get("fallback", "claude-sub/claude-opus-5-6"), *r.get("fallbacks", [])}))' "$ROOT/bifrost/routing.json")"
   FAILED=""
   WARNED=""
   while read -r key model; do

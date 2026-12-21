@@ -4,12 +4,14 @@
     "timeout": "5s"
   },
   "tiers": {
-    "COMPLEX": "claude-sub/claude-opus-5-5",
-    "MEDIUM": "claude-sub/claude-sonnet-5-5",
+    "COMPLEX": "claude-sub/claude-opus-5-6",
+    "MEDIUM": "claude-sub/claude-sonnet-5-6",
     "SIMPLE": "claude-sub/claude-haiku-5-5"
   },
-  "fallback": "claude-sub/claude-opus-5-5",
+  "fallback": "claude-sub/claude-opus-5-6",
   "models": [
+    "claude-sub/claude-opus-5-6",
+    "claude-sub/claude-sonnet-5-6",
     "claude-sub/claude-opus-5-5",
     "claude-sub/claude-sonnet-5-5",
     "claude-sub/claude-haiku-5-5",
