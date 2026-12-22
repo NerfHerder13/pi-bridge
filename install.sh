@@ -74,6 +74,9 @@ env_set() {
   mv "$tmp" "$file"
 }
 
+# Herdr ends every process that carries these when its tab closes, including podman's conmon for each container.
+unset HC_SCOPE HC_TERMINAL_ID HC_TERMINAL_SOCKET
+
 step "Check prerequisites"
 for cmd in docker uv openssl tar curl node npm perl; do
   command -v "$cmd" >/dev/null || die "'$cmd' is not installed."
