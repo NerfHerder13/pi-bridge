@@ -10,7 +10,8 @@
   "extensions": [
     "-builtin:llama.cpp",
     "/home/rjack/.claude/pi/extensions/claude-hooks.ts",
-    "/home/rjack/.claude/pi/extensions/subagent"
+    "/home/rjack/.claude/pi/extensions/subagent",
+    "/home/rjack/.claude/pi/extensions/session-title"
   ],
   "lastChangelogVersion": "1.4.0",
   "defaultTools": [
