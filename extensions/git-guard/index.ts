@@ -215,10 +215,12 @@ export default function (pi: ExtensionAPI) {
 				const branch = tryGit(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
 				if (!branch) throw new Error("HEAD is detached. Check out a branch first.");
 				tryGit(root, ["fetch", "--quiet", id.remote]);
-				// The upstream counts only when it is on the remote being pushed to. A branch that tracks origin/main and
-				// is pushed to a fork goes there under its own name, as a new upstream.
+				// Match git's push.default=simple: the upstream counts only when it is on the remote being pushed to AND
+				// has the same name as the current branch. A branch created from origin/main (tracking origin/main)
+				// must never push directly onto origin/main; it pushes under its own name as a new upstream instead.
+				const upstreamMerge = tryGit(root, ["config", `branch.${branch}.merge`]);
 				const upstream =
-					tryGit(root, ["config", `branch.${branch}.remote`]) === id.remote
+					tryGit(root, ["config", `branch.${branch}.remote`]) === id.remote && upstreamMerge === `refs/heads/${branch}`
 						? tryGit(root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", `${branch}@{upstream}`])
 						: undefined;
 				// Outgoing means not yet on any fetched remote: a merged-in commit from origin/main, or from upstream
@@ -251,7 +253,7 @@ export default function (pi: ExtensionAPI) {
 				const target = upstream ? upstream : `${id.remote}/${branch} (new upstream)`;
 				const ok = await ctx.ui.confirm(`Push ${lines.length} commit(s) to ${target}?`, `As ${id.name} <${id.email}> to ${id.url}\n\n${summary.join("\n")}`);
 				if (!ok) throw new Error("The user did not approve the push.");
-				const args = upstream ? ["push", id.remote, `HEAD:${git(root, ["config", `branch.${branch}.merge`]).trim()}`] : ["push", "--set-upstream", id.remote, branch];
+				const args = upstream ? ["push", id.remote, `HEAD:refs/heads/${branch}`] : ["push", "--set-upstream", id.remote, branch];
 				let out: string;
 				try {
 					out = git(root, args, {}, 180000);

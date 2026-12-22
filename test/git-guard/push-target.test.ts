@@ -76,14 +76,29 @@ test("a commit by another author that is not on the remote is still refused", as
 	assert.deepEqual(branches(origin), ["main"]);
 });
 
-test("a branch pushed to the remote of its upstream still goes to the upstream branch", async () => {
+test("a branch that tracks origin/main and is pushed to origin goes there under its own name", async () => {
 	const repo = makeRepo("topic");
 	const origin = addPushableRemote(repo, "origin");
 	gitOut(repo, "branch", "-q", "--set-upstream-to=origin/main", "topic");
+	const mainBefore = gitOut(origin, "rev-parse", "main");
 	commitStaged(repo);
 	const r = await callTool({ cwd: repo, tool: "git_push", args: {} });
 	assert.equal(r.isError, false, r.text);
-	assert.match(r.dialogs[0].title, /^Push 1 commit\(s\) to origin\/main\?$/);
-	assert.deepEqual(branches(origin), ["main"]);
-	assert.equal(gitOut(origin, "rev-parse", "main"), head(repo));
+	assert.match(r.dialogs[0].title, /^Push 1 commit\(s\) to origin\/topic \(new upstream\)\?$/);
+	assert.deepEqual(branches(origin), ["main", "topic"]);
+	assert.equal(gitOut(origin, "rev-parse", "main"), mainBefore);
+	assert.equal(gitOut(origin, "rev-parse", "topic"), head(repo));
+	assert.equal(gitOut(repo, "rev-parse", "--abbrev-ref", "topic@{upstream}"), "origin/topic");
+});
+
+test("a branch pushed to a same-named upstream on the same remote updates it", async () => {
+	const repo = makeRepo("topic");
+	const origin = addPushableRemote(repo, "origin");
+	gitOut(repo, "push", "-q", "--set-upstream", "origin", "topic");
+	commitStaged(repo);
+	const r = await callTool({ cwd: repo, tool: "git_push", args: {} });
+	assert.equal(r.isError, false, r.text);
+	assert.match(r.dialogs[0].title, /^Push 1 commit\(s\) to origin\/topic\?$/);
+	assert.deepEqual(branches(origin), ["main", "topic"]);
+	assert.equal(gitOut(origin, "rev-parse", "topic"), head(repo));
 });
